@@ -26,7 +26,7 @@ object IRGenerator {
 
 case class Variable(name: String, irVar: IrVar, mutable: Boolean)
 
-case class RegionalEnvironment(name: String, region: Option[IrVar] = None, local: LocalEnvironment = LocalEnvironment.empty, parent: Option[RegionalEnvironment] = None) {
+case class RegionalEnvironment(region: Option[IrVar] = None, local: LocalEnvironment = LocalEnvironment.empty, parent: Option[RegionalEnvironment] = None) {
   def allocate(n: String, vl: IrVar, mutable: Boolean = true): Unit = {
     if (!vl.tp.isInstanceOf[IrPtrType] && mutable) throw new RuntimeException(s"Mutable variable $n is not a pointer")
     local.fields ::= Variable(n, vl, mutable)
@@ -53,6 +53,7 @@ object SpecialFunctions {
   val malloc = IrDeclFun("malloc", IrFunType(IrPtrType(IrIntType.I64), List(IrIntType.I64)))
 
   val theoryCreate = IrDeclFun("theory_create", IrFunType(IrPtrType(), List(IrIntType.I64, IrPtrType())))
+  val theoryFinalize = IrDeclFun("theory_finalize", IrFunType(IrVoidType, List(IrPtrType(), IrPtrType())))
   val theoryInitField = IrDeclFun("theory_init_field", IrFunType(IrVoidType, List(IrPtrType(), IrPtrType(), IrPtrType())))
   val theoryGetField = IrDeclFun("theory_get_field", IrFunType(IrPtrType(), List(IrPtrType(), IrPtrType())))
   val matchFailure = IrDeclFun("match_failure", IrFunType(IrVoidType, Nil))
@@ -88,6 +89,7 @@ private object TypeExpansion extends StatelessTraverser {
 
 // Collects all closed refs of the current region that an expression evaluates directly.
 // It does not enter lambdas (evaluated later) or subexpressions that live in another region.
+// TODO traverse into ExprOver
 private object ClosedRefCollector {
   def apply(gc: GlobalContext, exp: Expression): List[String] = {
     val found = mutable.LinkedHashSet[String]()
@@ -109,7 +111,7 @@ private class IRGenerator {
 
   private val declaredFunctions: mutable.ArrayBuffer[IrDeclFun] = mutable.ArrayBuffer(
     SpecialFunctions.malloc,
-    SpecialFunctions.theoryCreate, SpecialFunctions.theoryInitField, SpecialFunctions.theoryGetField,
+    SpecialFunctions.theoryCreate, SpecialFunctions.theoryFinalize, SpecialFunctions.theoryInitField, SpecialFunctions.theoryGetField,
     SpecialFunctions.matchFailure
   )
 
@@ -121,7 +123,7 @@ private class IRGenerator {
   private val prodStructName: mutable.Map[List[IrType], String] = mutable.Map()
   private val stringGlobals: mutable.Map[String, IrGlobal] = mutable.Map()
   private val closureAdapters = mutable.Map[String, IrFun]()
-  private var regions = List(RegionalEnvironment("toplevel"))
+  private var regions = List(RegionalEnvironment())
   private def frame = regions.head
 
   private var ctx: FunctionContext = _
@@ -332,78 +334,20 @@ private class IRGenerator {
     case r: ClosedRef => loadClosedRef(r)
     case OwnedExpr(own, dom, e) =>
       val instPtr = compileExpression(own)
-      val re = RegionalEnvironment(own.toString, Some(instPtr.asInstanceOf[IrVar]))
+      val re = RegionalEnvironment(Some(instPtr.asInstanceOf[IrVar]))
       inFrame(re) {
         compileExpression(e)(gc.push(dom, Some(own)))
       }
     case o: VarRef => loadVarRef(o)
     case Lambda(ins, body, _) =>
-      // Store all captured variables (and optionally the region)
+      val params = ins.variables.reverse.map(v => v.name -> IrVar(llvmType(v.tp), v.name))
       // TODO proper traverser, that also collects ClosedRef and This usage for regions
-      val freeVariable = FreeVariables.collect(gc, exp, infer = true)
-      val captured = freeVariable.zip(freeVariable.map(lookupLocal))
+      val env = captureEnvironment(FreeVariables.collect(gc, exp, infer = true))
+      val envPtr = writeFunctionEnvironment(env)
 
-      val inRegion = frame.region.isDefined
-
-      val ptrSize = IrVar(IrIntType.I64, fresh("ptrSize"))
-      ctx.emit(IrComputeSize(ptrSize, IrPtrType()))
-      val envPtr = IrVar(IrPtrType(), fresh("env_ptr"))
-      val envSize = IrVar(IrIntType.I64, fresh("env_size"))
-
-      ctx.emit(IrBinOp(envSize, IMUL, ptrSize, IrConst(captured.length + (if (inRegion) 1 else 0))))
-      ctx.emit(IrCall(Some(envPtr), IrFunctionRef(SpecialFunctions.malloc), List(envSize)))
-
-      captured.zipWithIndex.foreach { case ((_, variable), i) =>
-        val fieldPtr = IrVar(IrPtrType(variable.irVar.tp), fresh(s"env_field${i}_ptr"))
-        ctx.emit(IrGetElement(fieldPtr, IrPtrType(), envPtr, List(i)))
-        ctx.emit(IrStore(variable.irVar, fieldPtr))
+      val lambdaFun = compileClosureFunction("lambda", env, params) {
+        compileExpression(body)(gc.append(ins))
       }
-      if (inRegion) {
-        val regionPtr = IrVar(IrPtrType(), fresh("region_ptr"))
-        ctx.emit(IrGetElement(regionPtr, IrPtrType(), envPtr, List(captured.length)))
-        ctx.emit(IrStore(frame.region.get, regionPtr))
-      }
-
-      val lambdaFun = inNewFunctionCtx {
-        // Rebuild the frame from the environment pointer
-        val envPtrArg = IrVar(IrPtrType(), fresh("env_ptr_arg"))
-        val lambdaRegion = if (inRegion) {
-          val region = IrVar(IrPtrType(), fresh("region"))
-          val regionPtr = IrVar(IrPtrType(), fresh("region_ptr"))
-          ctx.emit(IrGetElement(regionPtr, IrPtrType(), envPtrArg, List(captured.length)))
-          ctx.emit(IrLoad(region, regionPtr))
-          Some(region)
-        } else {
-          None
-        }
-
-        val re = RegionalEnvironment("lambda", lambdaRegion)
-
-        captured.zipWithIndex.foreach { case ((name, variable), i) =>
-          val envField = IrVar(variable.irVar.tp, fresh(s"env_field$i"))
-          val fieldPtr = IrVar(IrPtrType(variable.irVar.tp), fresh(s"env_field${i}_ptr"))
-          ctx.emit(IrGetElement(fieldPtr, IrPtrType(), envPtrArg, List(i)))
-          ctx.emit(IrLoad(envField, fieldPtr))
-
-          re.allocate(name, envField, variable.mutable)
-        }
-
-        val params = ins.variables.reverse
-        val arguments = params.map(v => IrVar(llvmType(v.tp), v.name))
-
-        params.map(_.name).zip(arguments).foreach { case (name, arg) =>
-          re.allocate(name, arg, mutable = false)
-        }
-
-        val result = inFrame(re) {
-          compileExpression(body)(gc.append(ins))
-        }
-
-        ctx.emit(IrReturn(result))
-
-        IrFun(fresh("lambda"), IrFunType(result.tp, IrPtrType() :: params.map(v => llvmType(v.tp))), envPtrArg :: arguments, ctx.buildBlocks())
-      }
-      functions += lambdaFun
 
       val structPtr = mallocStruct(SpecialStructs.lambda)
       storeField(SpecialStructs.lambda, structPtr, IrFunctionRef(lambdaFun), 0)
@@ -462,17 +406,28 @@ private class IRGenerator {
         List(IrConst(fields.length.toLong), namesArray)
       ))
 
-      // Initializes the expression declared by this instance
-      val re = RegionalEnvironment("new instance", Some(theoryPtr), parent = Some(frame))
+      // Registers a lazy initializer for every field. All initializers share one environment, stored in the instance,
+      // that captures the free local variables of the field definitions and the regions
+      val re = RegionalEnvironment(Some(theoryPtr), parent = Some(frame))
       inFrame(re) {
+        val freeVariables = fields.flatMap(f => FreeVariables.collect(gcI, f.dfO.get, infer = true)).distinct
+        val env = captureEnvironment(freeVariables)
+        val envPtr = writeFunctionEnvironment(env)
+
         fields.foreach { field =>
-          val valuePtr = boxValue(compileExpression(field.dfO.get)(gcI), fresh(s"value_ptr_${field.name}"))
+          val initFun = compileClosureFunction(s"init_${field.name}", env, Nil) {
+            val result = compileExpression(field.dfO.get)(gcI)
+            boxValue(result, fresh(s"value_ptr_${field.name}"))
+          }
+
           ctx.emit(IrCall(
             None,
             IrFunctionRef(SpecialFunctions.theoryInitField),
-            List(theoryPtr, compileExpression(StringValue(field.name)), valuePtr)
+            List(theoryPtr, compileExpression(StringValue(field.name)), IrFunctionRef(initFun))
           ))
         }
+        // theory_finalize makes sure all values are initialized by accessing their lazy set values
+        ctx.emit(IrCall(None, IrFunctionRef(SpecialFunctions.theoryFinalize), List(theoryPtr, envPtr)))
       }
       theoryPtr
     case This(lev) =>
@@ -484,7 +439,7 @@ private class IRGenerator {
       }
       r.region.getOrElse(throw new IllegalArgumentException("no owner"))
     case Tuple(comps) =>
-    val values = comps.map(compileExpression)
+      val values = comps.map(compileExpression)
       // Tuples are immutable, so they are struct values
       buildStruct(findProdStruct(values.map(a => a.tp)), values)
     case Projection(tuple, index) =>
@@ -545,6 +500,80 @@ private class IRGenerator {
     }
   }
 
+  private case class ClosureEnvironment(captured: List[(String, Variable)], regions: List[Option[IrVar]])
+
+  // Captures the current environment, so it can be stored and then read back and used later, in a different context
+  private def captureEnvironment(freeVariables: List[String]): ClosureEnvironment = {
+    val captured = freeVariables.map { n => n -> lookupLocal(n) }
+    val regions = Iterator.iterate(Option(frame))(_.flatMap(_.parent)).takeWhile(_.isDefined).map(_.get.region).toList
+    ClosureEnvironment(captured, regions)
+  }
+
+  // Allocates environment (captured variables and all parent regions) on the heap.
+  private def writeFunctionEnvironment(env: ClosureEnvironment): IrVar = {
+    val ClosureEnvironment(captured, regions) = env
+    val ptrSize = IrVar(IrIntType.I64, fresh("ptrSize"))
+    ctx.emit(IrComputeSize(ptrSize, IrPtrType()))
+    val envPtr = IrVar(IrPtrType(), fresh("env_ptr"))
+    val envSize = IrVar(IrIntType.I64, fresh("env_size"))
+
+    ctx.emit(IrBinOp(envSize, IMUL, ptrSize, IrConst(captured.length + regions.length)))
+    ctx.emit(IrCall(Some(envPtr), IrFunctionRef(SpecialFunctions.malloc), List(envSize)))
+
+    captured.zipWithIndex.foreach { case ((_, variable), i) =>
+      val fieldPtr = IrVar(IrPtrType(variable.irVar.tp), fresh(s"env_field${i}_ptr"))
+      ctx.emit(IrGetElement(fieldPtr, IrPtrType(), envPtr, List(i)))
+      ctx.emit(IrStore(variable.irVar, fieldPtr))
+    }
+
+    regions.zipWithIndex.foreach { case (region, i) =>
+      val regionPtr = IrVar(IrPtrType(), fresh("region_ptr"))
+      ctx.emit(IrGetElement(regionPtr, IrPtrType(), envPtr, List(captured.length + i)))
+      ctx.emit(IrStore(region.getOrElse(IrNullValue), regionPtr))
+    }
+    envPtr
+  }
+
+  // Reads the environment pointer and rebuilds the frames of the closure.
+  private def readFunctionEnvironment(envPtrArg: IrVar, env: ClosureEnvironment, params: List[(String, IrVar)]): RegionalEnvironment = {
+    val ClosureEnvironment(captured, regions) = env
+    // regions are innermost first, so build the parent chain starting from the outermost one
+    val re = regions.zipWithIndex.reverse.foldLeft(Option.empty[RegionalEnvironment]) { case (parent, (regionO, i)) =>
+      val region = regionO.map { _ =>
+        val regionPtr = IrVar(IrPtrType(), fresh("region_ptr"))
+        val regionVar = IrVar(IrPtrType(), fresh("region"))
+        ctx.emit(IrGetElement(regionPtr, IrPtrType(), envPtrArg, List(captured.length + i)))
+        ctx.emit(IrLoad(regionVar, regionPtr))
+        regionVar
+      }
+      Some(RegionalEnvironment(region, parent = parent))
+    }.get
+
+    captured.zipWithIndex.foreach { case ((name, variable), i) =>
+      val envField = IrVar(variable.irVar.tp, fresh(s"env_field$i"))
+      val fieldPtr = IrVar(IrPtrType(variable.irVar.tp), fresh(s"env_field${i}_ptr"))
+      ctx.emit(IrGetElement(fieldPtr, IrPtrType(), envPtrArg, List(i)))
+      ctx.emit(IrLoad(envField, fieldPtr))
+      re.allocate(name, envField, variable.mutable)
+    }
+
+    params.foreach { case (name, arg) => re.allocate(name, arg, mutable = false) }
+    re
+  }
+
+  // Compiles a function, which receives a closure environment as an argument, which is read and used in the function body.
+  private def compileClosureFunction(name: String, env: ClosureEnvironment, params: List[(String, IrVar)])(body: => IrValue): IrFun = {
+    val fun = inNewFunctionCtx {
+      val envPtrArg = IrVar(IrPtrType(), fresh("env_ptr_arg"))
+      val re = readFunctionEnvironment(envPtrArg, env, params)
+      val result = inFrame(re)(body)
+      ctx.emit(IrReturn(result))
+      IrFun(fresh(name), IrFunType(result.tp, IrPtrType() :: params.map(_._2.tp)), envPtrArg :: params.map(_._2), ctx.buildBlocks())
+    }
+    functions += fun
+    fun
+  }
+
   private def compileIfThenElse(cond: Expression, thn: Expression, elsO: Option[Expression])(implicit gc: GlobalContext): IrValue = {
     // TODO frame.inNewBlock for then block
     // Based on ideas from
@@ -592,7 +621,7 @@ private class IRGenerator {
       }
     case OwnedExpr(own, dom, e) =>
       val instPtr = compileExpression(own)
-      val re = RegionalEnvironment(own.toString, Some(instPtr.asInstanceOf[IrVar]))
+      val re = RegionalEnvironment(Some(instPtr.asInstanceOf[IrVar]))
       inFrame(re) {
         compileAssignment(e, value)(gc.push(dom, Some(own)))
       }
@@ -688,25 +717,7 @@ private class IRGenerator {
         case _ =>
       }
     }
-    sortByDependencies(fields.toList)
-  }
-
-  // Orders fields so that each one comes after the fields its definition uses.
-  private def sortByDependencies(fields: List[ExprDecl])(implicit gc: GlobalContext): List[ExprDecl] = {
-    val byName = fields.map(f => f.name -> f).toMap
-    val deps = fields.map(f => f.name -> ClosedRefCollector(gc, f.dfO.get)).toMap
-
-    val done = mutable.LinkedHashSet[String]()
-    val visiting = mutable.Set[String]()
-    def visit(n: String): Unit = if (!done.contains(n)) {
-      if (!visiting.add(n))
-        throw new IllegalArgumentException(s"Cyclic field definitions involving $n")
-      deps(n).foreach(visit)
-      visiting -= n
-      done += n
-    }
-    fields.foreach(f => visit(f.name))
-    done.toList.map(byName)
+    fields.toList
   }
 
   private def applyLambda(structPtr: IrValue, args: List[IrValue])(implicit gc: GlobalContext): IrVar = {
@@ -836,7 +847,7 @@ private class IRGenerator {
 
     if (!module.closed) {
       module.df.decls.collect{case d: ExprDecl if d.dfO.isDefined => d}.foreach { expr =>
-        val re = RegionalEnvironment(module.toString, None)
+        val re = RegionalEnvironment(None)
         inFrame(re) {
           inNewFunctionCtx {
             val result = compileExpression(expr.dfO.get)

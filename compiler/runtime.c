@@ -14,14 +14,19 @@ static _Noreturn void runtime_fail(const char *format, ...) {
     abort();
 }
 
+typedef void *(*InitFun)(void *env);
+
+// value is NULL until the field is initialized; afterwards it points to the boxed value.
 typedef struct {
     char *name;
-    void* value;
+    void *value;
+    InitFun init_fun;
 } TheoryField;
 
 typedef struct {
     TheoryField* fields;
     size_t field_count;
+    void *env;
 } Theory;
 
 _Noreturn void match_failure(void) {
@@ -57,18 +62,43 @@ static TheoryField* theory_find_field(Theory *theory, char *name) {
     return result;
 }
 
-void theory_init_field(Theory *theory, char *name, void *value) {
-    TheoryField *field = theory_find_field(theory, name);
-    if (field->value) {
-        runtime_fail("Tried to initialize already initialized field '%s'", name);
+// All fields are initialized lazily (they pass an init function that is invoked on first access to initialize the field).
+// The current environment is passed to that function. Because variables in the environment may be mutated and
+// initializers may use that mutated value, we invoke the init function of all fields when the instance is created, so
+// they see the variables as they were when the instance was created.
+void theory_finalize(Theory *theory, void *env) {
+    theory->env = env;
+    for (size_t i = 0; i < theory->field_count; i++) {
+        TheoryField *field = &theory->fields[i];
+        if (!field->value) {
+            field->value = field->init_fun(env);
+        }
     }
-    field->value = value;
+    theory->env = NULL;
 }
 
+// Passes the initializer function for a given field. This is later invoked when all fields have initialized their function.
+void theory_init_field(Theory *theory, char *name, InitFun init_fun) {
+    TheoryField *field = theory_find_field(theory, name);
+    if (field->init_fun) {
+        runtime_fail("Tried to initialize already initialized field '%s'", name);
+    }
+    field->init_fun = init_fun;
+}
+
+// Returns a pointer to the (boxed) value of the field
 void* theory_get_field(Theory *theory, char *name) {
     TheoryField *field = theory_find_field(theory, name);
     if (!field->value) {
-        runtime_fail("Tried to access uninitialized field '%s'", name);
+        // This should only ever happen inside of `theory_finalize`. In that case environment should still be set in
+        // the theory and the init_fun should already be set.
+        if (!theory->env) {
+            runtime_fail("Tried to initialize field '%s' before/after theory finalization", name);
+        }
+        if (!field->init_fun) {
+            runtime_fail("Tried to access uninitialized field '%s'", name);
+        }
+        field->value = field->init_fun(theory->env);
     }
     return field->value;
 }
