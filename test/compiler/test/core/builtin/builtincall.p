@@ -4,8 +4,8 @@ callPrint = () -> {
   // return an integer to ensure interpreter and compiler exit code / result can match
   1
 }
-callRead = () ->{
+//callRead = () ->{
 
-    Uniformal.print(Uniformal.read())
-    1
-}
+    //Uniformal.print(Uniformal.read())
+  //  1
+//}

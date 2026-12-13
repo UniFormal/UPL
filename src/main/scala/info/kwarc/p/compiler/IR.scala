@@ -358,13 +358,54 @@ case class IrBuiltinRead()
     (decl, fun)
   }
 }
+case class IrBuiltinPrint() extends  IrBuiltin("print", IrIntType.I32, List[IrType](IrPtrType(IrConstChar(0)))) {
+
+  override def generateFunction(): (IrDeclFun, IrFun) = {
+    val decl = IrDeclFun("puts", IrFunType(IrIntType.I32, List(IrPtrType(IrConstChar(0)))))
+
+    val str = IrVar(IrPtrType(null), "str")
+    var i = 0
+    val params = param.map(x => {
+      val arg = IrVar(x, s"param$i")
+      i = i +1
+      arg
+    })
+    val ret = IrVar(IrIntType.I32, "res2")
+    val call = IrCall(Some(str), new IrFunctionRef(SpecialFunctions.stringCStr), params)
+    val call2 = IrCall(Some(ret), new IrFunctionRef(decl), List(str))
+
+    val fun = IrFun(llvmName, IrFunType(retType, param), params,
+      List(IrBlock("builtin", List(call, call2, IrReturn(ret)))))
+
+    (decl, fun)
+  }
+}
 
 
 
 object builtins {
   var Builtins: Seq[IrBuiltin] = Seq(
-    IrSimpleBuiltin("print", IrIntType.I32, List[IrType](IrPtrType(IrConstChar(0))), "puts"),
+    IrBuiltinPrint(),
     IrSimpleBuiltin("sin",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.sin.f64"),
+    IrSimpleBuiltin("cos",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.cos.f64"),
+    IrSimpleBuiltin("tan",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.tan.f64"),
+
+    IrSimpleBuiltin("asin",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.asin.f64"),
+    IrSimpleBuiltin("acos",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.acos.f64"),
+    IrSimpleBuiltin("atan",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.atan.f64"),
+
+    IrSimpleBuiltin("sinh",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.sinh.f64"),
+    IrSimpleBuiltin("cosh",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.cosh.f64"),
+    IrSimpleBuiltin("tanh",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.tanh.f64"),
+
+    IrSimpleBuiltin("log",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.log.f64"),
+    IrSimpleBuiltin("log10",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.log10.f64"),
+    IrSimpleBuiltin("log2",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.log2.f64"),
+
+    IrSimpleBuiltin("pow",IrFloat64(), List[IrType](IrFloat64(), IrFloat64()), "llvm.pow.f64"),
+    IrSimpleBuiltin("sqrt",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.sqrt.f64"),
+
+
     IrBuiltinRead()
   )
 }

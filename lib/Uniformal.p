@@ -5,19 +5,35 @@ module Uniformal {
   // reads a string from stdin
   read: () -> string
 
-  //type int_64 = int
-  //type int_32 = int
-  //type int_8 = int
+
+//mathematical builtins
+ sin: float -> float
+ cos: float -> float
+ tan: float -> float
+ asin: float -> float
+ acos: float -> float
+ atan: float -> float
+ sinh: float -> float
+ cosh: float -> float
+ tanh: float -> float
+
+ log: float -> float
+ log10: float -> float
+ log2: float -> float
+
+ pow: (float, float) -> float
+ sqrt: float -> float
 
 
-  //addi: (int,int) -> int
-  //addf: (float,float) -> float
+ //string builtins
 
-  // module Lists {
-  //  type LL@e = list[e]
-  //  empty@e: LL@e = []
-  //  head@e: LL@e -> e = l -> l(0)
-  //
-  //  type Array@e(initCap: nat) = list[e]
-  //}
+ //appends the second parameter to the first one. returns a copy
+  append: (string, string) -> string
+  prepend: (string, string) -> string
+  substr: (string, int, int) -> string
+  //returns the number of bytes used by the given string
+  strlen: string -> int
+
+
+
 }

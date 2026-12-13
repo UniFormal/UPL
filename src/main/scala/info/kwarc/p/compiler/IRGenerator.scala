@@ -58,6 +58,10 @@ object SpecialFunctions {
   val theoryGetField = IrDeclFun("theory_get_field", IrFunType(IrPtrType(), List(IrPtrType(), IrPtrType())))
   val matchFailure = IrDeclFun("match_failure", IrFunType(IrVoidType, Nil))
 
+  val stringInit = IrDeclFun("string_init", IrFunType(IrPtrType(), List(IrPtrType())))
+  val stringCStr = IrDeclFun("string_c_str", IrFunType(IrPtrType(), List(IrPtrType())))
+  val stringCompare = IrDeclFun("string_compare", IrFunType(IrIntType.I1, List(IrPtrType(), IrPtrType())))
+
   val stdin = IrGlobalExtern("stdin", IrPtrType(null))
 }
 
@@ -112,7 +116,8 @@ private class IRGenerator {
   private val declaredFunctions: mutable.ArrayBuffer[IrDeclFun] = mutable.ArrayBuffer(
     SpecialFunctions.malloc,
     SpecialFunctions.theoryCreate, SpecialFunctions.theoryFinalize, SpecialFunctions.theoryInitField, SpecialFunctions.theoryGetField,
-    SpecialFunctions.matchFailure
+    SpecialFunctions.matchFailure,
+    SpecialFunctions.stringInit, SpecialFunctions.stringCStr, SpecialFunctions.stringCompare
   )
 
   private val globals: mutable.ArrayBuffer[IrGlobalValue] = mutable.ArrayBuffer(SpecialFunctions.stdin)
@@ -183,11 +188,25 @@ private class IRGenerator {
      // Booleans are represented using i1 integers.
     case BoolValue(value) => IrConst(value)
     case StringValue(value) =>
-      stringGlobals.getOrElseUpdate(value, {
-        val v = IrGlobal(fresh("name"), IrConstChar(value.length), Some(s"c\"$value\\00\""))
+      val id = stringGlobals.getOrElseUpdate(value, {
+        val bytes = value.getBytes("UTF-8").map(x => f"\\${x & 0xFF}%02X").mkString("")
+        val v = IrGlobal(fresh("name"), IrConstChar(bytes.count(x => x=='\\')), Some(s"c\"$bytes\\00\""))
         globals.append(v)
         v
       })
+      val tmp = IrVar(IrPtrType(null), fresh("tmp"))
+
+
+      ctx.emit(IrCall(Some(tmp), IrFunctionRef(SpecialFunctions.stringInit), List(id)))
+      //ctx.emit(IrStore(tmp, va))
+      //globals.append(va)
+      //tmp
+      val glob = IrGlobal(fresh("str"), IrPtrType(null))
+      globals.append(glob)
+      ctx.emit(IrStore(tmp, glob))
+
+      glob
+
     // Unit value is represented as a special constant to make it easy to
     // spot when debugging
     case Unit.Value => IrConst(0xdeadbeef) // note that Unit.Value is defined
@@ -207,7 +226,8 @@ private class IRGenerator {
       ctx.insertBlock(endB)
 
       compileExpression(Unit.Value)
-    case Equality(positive, tp, left, right) => val lO = compileExpression(left)
+    case Equality(positive, tp, left, right) =>
+      val lO = compileExpression(left)
       val rO = compileExpression(right)
       val cmpResult = IrVar(IrIntType.I1, fresh("cmp_result")) // We only support comparisons of boolean, numbers
       // (approximated as i64) and UnitValue
@@ -643,8 +663,14 @@ private class IRGenerator {
       IrConst(true)
     case VarRef(name) =>
       val current = loadVarRef(VarRef(name))
-      // TODO String comparison is not supported yet
-      compileIntCompare(current, value)
+      current match {
+        case IrVar(IrPtrType(IrConstChar(_)),_) =>//string compare
+          val ret = IrVar(IrIntType.I1, fresh("res"))
+          ctx.emit(IrCall(Some(ret), new IrFunctionRef(SpecialFunctions.stringCompare), List(current, value)))
+          ret
+        case _ => compileIntCompare(current, value)
+      }
+
     case vd: EVarDecl =>
       bindDeclaration(vd, Some(value))
       IrConst(true)
