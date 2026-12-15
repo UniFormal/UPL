@@ -157,7 +157,7 @@ String_t *string_append(String_t** s, String_t** c){
     size_t totalLength = string_len(s) + size -1;
 
     char* appended = calloc(totalLength, sizeof(char));
-    memcpy(appended, string_c_tr(s), (*s)->len-1);
+    memcpy(appended, string_c_str(s), (*s)->len-1);
     memcpy(appended + (*s)->len-1, string_c_str(c), size);
     return string_init(appended);
 }
