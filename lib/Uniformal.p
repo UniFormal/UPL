@@ -28,11 +28,11 @@ module Uniformal {
  //string builtins
 
  //appends the second parameter to the first one. returns a copy
-  append: (string, string) -> string
-  prepend: (string, string) -> string
-  substr: (string, int, int) -> string
+  str_append: (string, string) -> string
+  str_prepend: (string, string) -> string
+  str_substr: (string, int, int) -> string
   //returns the number of bytes used by the given string
-  strlen: string -> int
+  str_len: string -> int
 
 
 

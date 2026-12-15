@@ -31,6 +31,7 @@ object LLVMCompiler {
       Seq(
         "clang",
         "compiler/runtime.c",
+        "-lm",
         "-x",
         "ir",
         "-",

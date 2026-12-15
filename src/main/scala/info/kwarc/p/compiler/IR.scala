@@ -405,6 +405,7 @@ object builtins {
     IrSimpleBuiltin("pow",IrFloat64(), List[IrType](IrFloat64(), IrFloat64()), "llvm.pow.f64"),
     IrSimpleBuiltin("sqrt",IrFloat64(), List[IrType]{IrFloat64()}, "llvm.sqrt.f64"),
 
+    IrSimpleBuiltin("str_append", IrPtrType(null), List[IrType](IrPtrType(null), IrPtrType(null)), "string_append"),
 
     IrBuiltinRead()
   )

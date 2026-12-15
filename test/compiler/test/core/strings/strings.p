@@ -11,7 +11,7 @@ inst = TH{dynString = "fixed", name = "test"}
 
 strings = () ->{
 
-    Uniformal.print(inst.dynString)
+    Uniformal.print(inst.address)
 
     1
 }

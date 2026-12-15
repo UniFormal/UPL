@@ -46,7 +46,7 @@ static int compare_fields(const void *a, const void *b) {
     return strcmp(((TheoryField *)a)->name->str, ((TheoryField *)b)->name->str);
 }
 
-void* theory_create(size_t count, String_t* names[]) {
+void* theory_create(size_t count, String_t** names[]) {
     Theory *theory = malloc(sizeof *theory);
     TheoryField *fields = calloc(count, sizeof *fields);
     if (!theory || !fields) {
@@ -55,18 +55,18 @@ void* theory_create(size_t count, String_t* names[]) {
     theory->fields = fields;
     theory->field_count = count;
     for (size_t i = 0; i < count; i++) {
-        theory->fields[i].name = names[i];
+        theory->fields[i].name = *(names[i]);
     }
 
     qsort(theory->fields, theory->field_count, sizeof(TheoryField), compare_fields);
     return theory;
 }
 
-static TheoryField* theory_find_field(Theory *theory, String_t *name) {
-    TheoryField target = {.name = name};
+static TheoryField* theory_find_field(Theory *theory, String_t **name) {
+    TheoryField target = {.name = *name};
     TheoryField *result = bsearch(&target, theory->fields, theory->field_count, sizeof(TheoryField), compare_fields);
     if (!result) {
-        runtime_fail("Failed to find field '%s'", name->str);
+        runtime_fail("Failed to find field '%s'", (*name)->str);
     }
     return result;
 }
@@ -87,51 +87,47 @@ void theory_finalize(Theory *theory, void *env) {
 }
 
 // Passes the initializer function for a given field. This is later invoked when all fields have initialized their function.
-void theory_init_field(Theory *theory, String_t *name, InitFun init_fun) {
+void theory_init_field(Theory *theory, String_t **name, InitFun init_fun) {
     TheoryField *field = theory_find_field(theory, name);
     if (field->init_fun) {
-        runtime_fail("Tried to initialize already initialized field '%s'", name->str);
+        runtime_fail("Tried to initialize already initialized field '%s'", (*name)->str);
     }
     field->init_fun = init_fun;
 }
 
 // Returns a pointer to the (boxed) value of the field
-void* theory_get_field(Theory *theory, String_t *name) {
+void* theory_get_field(Theory *theory, String_t **name) {
     TheoryField *field = theory_find_field(theory, name);
     if (!field->value) {
         // This should only ever happen inside of `theory_finalize`. In that case environment should still be set in
         // the theory and the init_fun should already be set.
         if (!theory->env) {
-            runtime_fail("Tried to initialize field '%s' before/after theory finalization", name->str);
+            runtime_fail("Tried to initialize field '%s' before/after theory finalization", (*name)->str);
         }
         if (!field->init_fun) {
-            runtime_fail("Tried to access uninitialized field '%s'", name->str);
+            runtime_fail("Tried to access uninitialized field '%s'", (*name)->str);
         }
         field->value = field->init_fun(theory->env);
     }
     return field->value;
 }
 
-String_t string_init(char* p){
-    String_t s = {NULL, 0};
-    s.len = strlen(p)+1;
-    s.str = calloc(sizeof(char)*s.len, 0);
-    memcpy(s.str, p, (s.len) *sizeof(char));
+String_t *string_init(char* p){
+    String_t *s = malloc(sizeof *s);
+    s->len = strlen(p)+1;
+    s->str = calloc(s->len, sizeof(char));
+    memcpy(s->str, p, (s->len) *sizeof(char));
     return s;
 }
-size_t string_len(String_t* s){
-    return s->len;
+size_t string_len(String_t** s){
+    return (*s)->len;
 }
-char* string_c_str(String_t s){
-    return s.str;
+char* string_c_str(String_t **s){
+    return (*s)->str;
 }
 
-int string_compare(String_t lhs, String_t rhs){
-    puts("content");
-    printf("%zu\n", lhs.len);
-    puts(lhs.str);
-    puts(rhs.str);
-    return strcmp(lhs.str, rhs.str) == 0;
+int string_compare(String_t **lhs, String_t **rhs){
+    return strcmp((*lhs)->str, (*rhs)->str) == 0;
 }
 
 
@@ -156,15 +152,12 @@ String_t string_substr(String_t* s, int from, int to){
     return result;
 }
 
-String_t string_append(String_t* s, const char* c){
-    size_t size = strlen(c);
-    size_t totalLength = s->len + size;
+String_t *string_append(String_t** s, String_t** c){
+    size_t size = string_len(c);
+    size_t totalLength = string_len(s) + size -1;
 
-    char* appended = calloc(sizeof(char)*totalLength, 0);
-    String_t newString = { NULL, 0 };
-    newString.str = appended;
-    memcpy(appended, s->str, s->len-1);
-    memcpy(appended + s->len, c, size + 1);
-
-    return newString;
+    char* appended = calloc(totalLength, sizeof(char));
+    memcpy(appended, string_c_tr(s), (*s)->len-1);
+    memcpy(appended + (*s)->len-1, string_c_str(c), size);
+    return string_init(appended);
 }

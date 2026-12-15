@@ -194,14 +194,14 @@ private class IRGenerator {
         globals.append(v)
         v
       })
-      val tmp = IrVar(IrPtrType(null), fresh("tmp"))
+      val tmp = IrVar(IrPtrType(), fresh("tmp"))
 
 
       ctx.emit(IrCall(Some(tmp), IrFunctionRef(SpecialFunctions.stringInit), List(id)))
       //ctx.emit(IrStore(tmp, va))
       //globals.append(va)
       //tmp
-      val glob = IrGlobal(fresh("str"), IrPtrType(null))
+      val glob = IrGlobal(fresh("str"), IrPtrType())
       globals.append(glob)
       ctx.emit(IrStore(tmp, glob))
 
@@ -334,6 +334,12 @@ private class IRGenerator {
                 ctx.emit(IrConvert(left, conv))
                 op_result = IrVar(IrFloat64(), fresh("op_result"))
                 emitOp(conv, right)
+              case (StringType, StringType) =>
+                val builtin = loadBuiltin("str_append")
+                op_result = IrVar(IrPtrType(null), "res")
+                //TODO fix segFault
+                ctx.emit(IrCall(Some(op_result), IrFunctionRef(builtin), List[IrValue](left, right)))
+
               case _ =>
                 val irOp = inf match {
                   case Plus => IADD
