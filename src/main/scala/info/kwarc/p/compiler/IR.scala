@@ -580,7 +580,8 @@ object rationalNumbers {
   val functions: List[(IrDeclFun, IrFun)] = List(add(), mul(), negate(), invert())
 }
 
-case class IrRational(enu: IrValue, deno: IrValue, initLabel: IrGlobal) extends IrValue {
-  override def render(): String = rationalNumbers.decl.render()
-  override def tp: IrType = rationalNumbers.decl
+case class IrRational(initLabel: IrGlobal, v: IrVar) extends IrValue {
+  override def render(): String = v.render()
+
+  override def tp: IrType = IrPtrType(rationalNumbers.decl)
 }

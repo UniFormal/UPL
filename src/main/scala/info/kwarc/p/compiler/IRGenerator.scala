@@ -181,7 +181,7 @@ private class IRGenerator {
           structs.append(rationalNumbers.decl)
           rationalNumbers.functions.foreach(x => functions.append(x._2))
         }
-        val rat = IrRational(null, null, g)
+        val rat = IrRational(g, null)
         rat
       }
 
@@ -267,19 +267,45 @@ private class IRGenerator {
             }
 
             var op_result: IrVar = null
+            //rational numbers
             if (inf == Divide){
               var rat: IrValue = null
               bo.tp match {
                 case FunType(_, NumberType.Rat) =>{
+
                   (left, right) match {
                     case (l: IrConst, r: IrConst) => {// rhs values (constants) -> memset through global
                       val initializer = fresh("rational_init")
+
                       val g = IrGlobal(initializer, rationalNumbers.decl, Some(s"{i64 ${l.value}, i64 ${r.value} }"))
+                      val ptr = IrVar(rationalNumbers.decl, fresh("rat"))
+                      ctx.emit(IrAlloca(ptr))
+                      ctx.emit(IrCall(None,IrFunctionRef(rationalNumbers.memSetFunc), List(IrVar(IrPtrType(null), ptr.name), g, IrConst(16), IrConst(false))))
                       globals.append(g)
-                      rat = IrRational(null, null, g)
+                      rat = IrRational(g, ptr)
                     }
                     case _ => //lhs value use store operations instead
-                      rat = IrRational(left, right, null)
+                      val trgNum = IrVar(IrPtrType(null), fresh("num"))
+                      val label = fresh("rat")
+                      val decl = IrVar(rationalNumbers.decl, label)
+                      val ptr = IrVar(IrPtrType(null), label)
+                      ctx.emit(IrAlloca(decl))
+                      ctx.emit(IrGetElement(trgNum, rationalNumbers.decl, ptr, List(0,0)))
+                      left match {
+                        case c: IrConst =>
+                          ctx.emit(IrStore(c, trgNum))
+                        case v: IrVar =>
+                          ctx.emit(IrStore(v, trgNum))
+                      }
+                      val trgDeno = IrVar(IrPtrType(null), fresh("deno"))
+                      ctx.emit(IrGetElement(trgDeno, rationalNumbers.decl, ptr, List(0,1)))
+                      right match {
+                        case c: IrConst =>
+                          ctx.emit(IrStore(c, trgDeno))
+                        case v: IrVar =>
+                          ctx.emit(IrStore(v, trgDeno))
+                      }
+                      rat = IrRational(null, ptr)
                     }
 
                   if (!structs.exists(x => x.name == rationalNumbers.decl.name)){
@@ -307,17 +333,19 @@ private class IRGenerator {
             (ins.variables(0).tp, ins.variables(1).tp) match {
               case (NumberType.Rat, NumberType.Rat) =>
                 op_result = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_result"))
+                val ptrLeft = IrVar(IrPtrType(null), left.asInstanceOf[IrRational].v.name)
+                val ptrRight = IrVar(IrPtrType(null), right.asInstanceOf[IrRational].v.name)
                 inf match {
-                  case Plus => ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.add()._2), List(left,right)))
+                  case Plus => ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.add()._2), List(ptrLeft, ptrRight)))
                   case Minus =>
                     val op_temp = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_tmp"))
-                    ctx.emit(IrCall(Some(op_temp), IrFunctionRef(rationalNumbers.negate()._2), List(right)))
-                    ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.add()._2), List(left,op_temp)))
-                  case Times => ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.mul()._2), List(left,right)))
+                    ctx.emit(IrCall(Some(op_temp), IrFunctionRef(rationalNumbers.negate()._2), List(ptrRight)))
+                    ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.add()._2), List(ptrLeft,op_temp)))
+                  case Times => ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.mul()._2), List(ptrLeft,ptrRight)))
                   case Divide =>
                     val op_temp = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_tmp"))
-                    ctx.emit(IrCall(Some(op_temp), IrFunctionRef(rationalNumbers.invert()._2), List(left,right)))
-                    ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.mul()._2), List(left,op_temp)))
+                    ctx.emit(IrCall(Some(op_temp), IrFunctionRef(rationalNumbers.invert()._2), List(ptrLeft,ptrRight)))
+                    ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.mul()._2), List(ptrLeft,op_temp)))
                 }
               case (NumberType.Rat, _) =>
               case (_, NumberType.Rat) =>
@@ -823,28 +851,8 @@ private class IRGenerator {
 
     val ptr = IrVar(IrPtrType(value.tp), fresh(name))
     ctx.emit(IrCall(Some(ptr), IrFunctionRef(SpecialFunctions.malloc), List(size)))
-    value match {
-      case IrRational(null, null, init) => ctx.emit(IrCall(None,IrFunctionRef(rationalNumbers.memSetFunc), List(ptr, init, IrConst(16), IrConst(false))))
-      case IrRational(enu, deno, null) => {
-        val trgEnu = IrVar(IrPtrType(null), fresh("enu"))
-        ctx.emit(IrGetElement(trgEnu, rationalNumbers.decl, ptr, List(0,0)))
-        enu match {
-          case c: IrConst =>
-            ctx.emit(IrStore(c, trgEnu))
-          case v: IrVar =>
-            ctx.emit(IrStore(v, trgEnu))
-        }
-        val trgDeno = IrVar(IrPtrType(null), fresh("deno"))
-        ctx.emit(IrGetElement(trgDeno, rationalNumbers.decl, ptr, List(0,1)))
-        deno match {
-          case c: IrConst =>
-            ctx.emit(IrStore(c, trgDeno))
-          case v: IrVar =>
-            ctx.emit(IrStore(v, trgDeno))
-        }
-      }
-      case _ => ctx.emit(IrStore(value, ptr))
-    }
+    ctx.emit(IrStore(value, ptr))
+
     ptr
   }
 
