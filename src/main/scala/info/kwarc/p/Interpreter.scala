@@ -366,6 +366,23 @@ class Interpreter(vocInit: TheoryValue) {
           case BuiltinRef(p) => p.head match {
             case "print" => builtins.print(asI)
             case "read" => builtins.read()
+            case "sin" => builtins.sin(asI)
+            case "cos" => builtins.cos(asI)
+            case "tan" => builtins.tan(asI)
+            case "asin" => builtins.asin(asI)
+            case "acos" => builtins.acos(asI)
+            case "atan" => builtins.atan(asI)
+            case "sinh" => builtins.sinh(asI)
+            case "cosh" => builtins.cosh(asI)
+            case "tanh" => builtins.tanh(asI)
+
+            case "log" => builtins.log(asI)
+            case "log10" => builtins.log10(asI)
+            case "log2" => builtins.log2(asI)
+
+            case "pow" => builtins.pow(asI)
+            case "sqrt" => builtins.sqrt(asI)
+
             case _ => fail("missing case for built-in function")
           }
           case lam: Lambda =>
