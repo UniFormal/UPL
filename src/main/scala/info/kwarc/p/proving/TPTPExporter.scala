@@ -3,7 +3,7 @@ import info.kwarc.p._
 import scala.collection.mutable.HashMap
 
 object TPTPTranslator {
-private def unitDecls: List[TPTPDecl] = List(
+  private def unitDecls: List[TPTPDecl] = List(
     TPTPDecl("unit_type", "type", TPTPTypeAssignment(TPTPConstant("unit"), TPTPInterpretedConstant("$tType"))),
     TPTPDecl("unit_value_type", "type", TPTPTypeAssignment(TPTPConstant("unit_value"), TPTPConstant("unit"))),
     TPTPDecl(
@@ -26,7 +26,7 @@ private def unitDecls: List[TPTPDecl] = List(
       TPTPQuantifier(
         true, // universal
         TPTPContext(List(("N", TPTPConstant("nat")))),
-        TPTPApply(TPTPApply(TPTPInterpretedConstant("$greatereq"), TPTPVariable("N")), TPTPConstant("0")) //should be switched out with zero and suc
+        TPTPApply(TPTPApply(TPTPInterpretedConstant("$greatereq"), TPTPVariable("N")), TPTPConstant("0"))
       )
     )
   )
@@ -162,42 +162,64 @@ private def unitDecls: List[TPTPDecl] = List(
   }
 
   def applyDirect(thy: Theory, conj: Expression): TPTPFile =
-    translatePrepared(thy, conj, None)
+    translatePrepared(thy, conj, None, preferPassedGoal = true)
 
-  private def translatePrepared(exportTheory: Theory, effectiveConjecture: Expression, inputGoal: Option[InputGoal]): TPTPFile = {
+  private def translatePrepared(exportTheory: Theory,effectiveConjecture: Expression,inputGoal: Option[InputGoal],preferPassedGoal: Boolean = false): TPTPFile = {
     val table = HashMap[String, TPTPFormula]()
     val modules = collectTheoryModules(exportTheory)
-    val theoryDecls: List[TPTPDecl] = translateTheory(exportTheory,needsUnitDecls(exportTheory, effectiveConjecture),needsNatDecls(exportTheory, effectiveConjecture),table)
+    val theoryDecls: List[TPTPDecl] = translateTheory(
+      exportTheory,
+      needsUnitDecls(exportTheory, effectiveConjecture),
+      needsNatDecls(exportTheory, effectiveConjecture),
+      table
+    )
     val conjectureTable = inputGoal.flatMap(_.scope).flatMap { scope =>
       modules.get(scope).map { module =>
         structureScopeTable(scope, module.df, modules, table)
       }
     }.getOrElse(table)
+    val generatedConjecture = if (inputGoal.isEmpty && !preferPassedGoal)
+      theoryDecls.find(_.role == "conjecture")
+    else None
+    val conjFormula: TPTPFormula = inputGoal.map(_ =>
+      translateExpression(effectiveConjecture, null, conjectureTable, None)
+    ).orElse(generatedConjecture.map(_.formula)).getOrElse(
+      translateExpression(effectiveConjecture, null, conjectureTable, None)
+    )
+
     val existingIds = theoryDecls.map(_.id).toSet
-    val goalOwnedDecls = declareOwnedReferences(effectiveConjecture, conjectureTable, modules).filterNot(d => existingIds(d.id))
-    val conjFormula: TPTPFormula = translateExpression(effectiveConjecture, null, conjectureTable, None)
+    val goalOwnedDecls = if (generatedConjecture.isDefined) Nil else
+      declareOwnedReferences(effectiveConjecture, conjectureTable, modules).filterNot(d => existingIds(d.id))
+
     val goalScopeAxioms = inputGoal.flatMap(_.scope).toList.flatMap { scope =>
       modules.get(scope).toList.flatMap { module =>
         translateMatchingScopedGoalAxioms(scope, module.df, modules, theoryDecls, conjFormula)
       }
     }.filterNot(d => existingIds(d.id) || goalOwnedDecls.exists(_.id == d.id))
 
+    val conjectureFreeTheoryDecls = theoryDecls.filterNot(_.role == "conjecture")
     val conjDecl = TPTPDecl("goal", "conjecture", conjFormula)
-    TPTPFile(theoryDecls ++ goalOwnedDecls ++ goalScopeAxioms :+ conjDecl)
+    TPTPFile(conjectureFreeTheoryDecls ++ goalOwnedDecls ++ goalScopeAxioms :+ conjDecl)
   }
 
   def translateTheory(thy: Theory): List[TPTPDecl] =
-    translateTheory(thy, thy.decls.exists(declarationUsesUnit), thy.decls.exists(declarationUsesNat), HashMap[String, TPTPFormula]())
+    translateTheory(
+      thy,
+      thy.decls.exists(declarationUsesUnit),
+      thy.decls.exists(declarationUsesNat),
+      HashMap[String, TPTPFormula]()
+    )
 
-  private def translateTheory(thy: Theory, includeUnitDecls: Boolean, includeNatDecls: Boolean, table: HashMap[String, TPTPFormula]
-  ): List[TPTPDecl] = {
+  private def translateTheory(thy: Theory,includeUnitDecls: Boolean,includeNatDecls: Boolean,table: HashMap[String, TPTPFormula]): List[TPTPDecl] = {
     val idents = (if (includeUnitDecls) unitDecls else Nil) ++ (if (includeNatDecls) natDecls else Nil)
     val modules = collectTheoryModules(thy)
 
     val decls = thy.decls.foldLeft(List.empty[TPTPDecl]) { (acc, d) =>
-      acc ::: translateDecl(d, null, table)
+      acc ::: translateDecl(d, null, table, modules)
     }
+
     val structureDecls = translateStructureRefinements(thy, modules, table)
+
     val allDecls = idents ++ decls ++ structureDecls
     var positions = Map.empty[String, Int]
     val uniqueDecls = scala.collection.mutable.ArrayBuffer.empty[TPTPDecl]
@@ -283,7 +305,8 @@ private def unitDecls: List[TPTPDecl] = List(
     case other => other.getClass.getSimpleName
   }
 
-  private def theoryMembers(theory: Theory, modules: Map[String, Module], seen: Set[String] = Set.empty): List[(String, Declaration)] = {
+  
+  private def theoryMembers(theory: Theory,modules: Map[String, Module],seen: Set[String] = Set.empty): List[(String, Declaration)] = {
     val identity = structureIdentity(theory)
     if (seen(identity)) return Nil
     val nextSeen = seen + identity
@@ -305,6 +328,8 @@ private def unitDecls: List[TPTPDecl] = List(
       case PhysicalTheory(path, refinements) =>
         lookupTheoryModule(path, modules).toList.flatMap(m => fromModule(m, Set.empty)) :::
           refinements.map(decl => ("refinement", decl))
+      case ClosedRef(name) =>
+        modules.get(name).toList.flatMap(m => fromModule(m, Set.empty))
       case OpenRef(path) =>
         lookupTheoryModule(path, modules).toList.flatMap(m => fromModule(m, Set.empty))
       case OwnedTheory(_, _, inner) => theoryMembers(inner, modules, nextSeen)
@@ -322,13 +347,34 @@ private def unitDecls: List[TPTPDecl] = List(
   }
 
   private def structureDomain(tp: Type, modules: Map[String, Module]): Option[Theory] = tp match {
-    case ClassType(domain) => Some(domain)
+    case ClassType(domain) => domain match {
+      case ClosedRef(name) => modules.get(name).map(_.df)
+      case OpenRef(path) => lookupTheoryModule(path, modules).map(_.df)
+      case _ => Some(domain)
+    }
     case OwnedType(_, _, inner) => structureDomain(inner, modules)
     case ClosedRef(name) => modules.get(name).map(_.df)
     case OpenRef(path) => lookupTheoryModule(path, modules).map(_.df)
     case AppliedRef(ref, _, _) => structureDomain(ref, modules)
     case _ => None
   }
+
+  private def missingProofRequirements(domain: Theory,concreteDecls: List[Declaration],modules: Map[String, Module]): List[(String, Expression)] = {
+    val missingNames = concreteDecls.collect {
+      case field: ExprDecl if field.dfO.exists(containsUndefined) => field.name
+    }.distinct
+    val requirements = theoryMembers(domain, modules).collect {
+      case (_, requirement: ExprDecl) if requirement.tp.isInstanceOf[ProofType] =>
+        requirement.name -> requirement.tp.asInstanceOf[ProofType].formula
+    }
+    missingNames.flatMap(name => requirements.find(_._1 == name))
+  }
+
+  private def missingProofRequirements(domain: Theory,instance: Instance,modules: Map[String, Module]): List[(String, Expression)] =
+    missingProofRequirements(domain, instance.theory.decls, modules)
+
+  private def missingProofRequirements(domain: Theory,modules: Map[String, Module]): List[(String, Expression)] =
+    missingProofRequirements(domain, domain.decls, modules)
 
   private def qualifiedFieldName(ownerPath: String, fieldName: String): String =
     s"owned_${safeNamePart(ownerPath)}_${safeNamePart(fieldName)}"
@@ -347,7 +393,8 @@ private def unitDecls: List[TPTPDecl] = List(
     case _ => false
   }
 
-  private def structureScopeTable(ownerPath: String, domain: Theory, modules: Map[String, Module], parentTable: HashMap[String, TPTPFormula]): HashMap[String, TPTPFormula] = {
+ 
+  private def structureScopeTable(ownerPath: String,domain: Theory,modules: Map[String, Module],parentTable: HashMap[String, TPTPFormula]): HashMap[String, TPTPFormula] = {
     val members = theoryMembers(domain, modules)
     val localTable = HashMap(parentTable.toSeq: _*)
 
@@ -370,43 +417,59 @@ private def unitDecls: List[TPTPDecl] = List(
           .map(tp => translateType(tp, null, localTable, field.dfO)))
         .getOrElse(TPTPInterpretedConstant("$i"))
       localTable(field.name) = fieldType
+      localTable(qualifiedName) = fieldType
       localTable(symbolMarker(field.name)) = TPTPConstant(qualifiedName)
       field.ntO.foreach { case Notation(_, symbol) => localTable(symbol) = TPTPConstant(qualifiedName) }
     }
     localTable
   }
 
-  private def renameTPTPContext(context: TPTPContext, fromPrefix: String, toPrefix: String): TPTPContext = TPTPContext(context.decls.map { case (name, tp) =>
+  private def renameTPTPContext(context: TPTPContext,fromPrefix: String,toPrefix: String): TPTPContext = TPTPContext(context.decls.map { case (name, tp) =>
     (name, renameTPTPFormula(tp, fromPrefix, toPrefix))
   })
 
-  private def renameTPTPFormula(formula: TPTPFormula, fromPrefix: String, toPrefix: String): TPTPFormula = formula match {
+  private def renameTPTPFormula(formula: TPTPFormula,fromPrefix: String,toPrefix: String): TPTPFormula = formula match {
     case TPTPConstant(name) if name.startsWith(fromPrefix) =>
       TPTPConstant(toPrefix + name.substring(fromPrefix.length))
     case constant: TPTPConstant => constant
     case variable: TPTPVariable => variable
-    case TPTPBinaryOp(op, left, right) => TPTPBinaryOp(op, renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
-    case TPTPFunType(domain, range) => TPTPFunType(renameTPTPFormula(domain, fromPrefix, toPrefix), renameTPTPFormula(range, fromPrefix, toPrefix))
-    case TPTPTypeAssignment(ident, tpe) => TPTPTypeAssignment(renameTPTPFormula(ident, fromPrefix, toPrefix), renameTPTPFormula(tpe, fromPrefix, toPrefix))
-    case TPTPApply(fun, arg) => TPTPApply(renameTPTPFormula(fun, fromPrefix, toPrefix), renameTPTPFormula(arg, fromPrefix, toPrefix))
-    case TPTPQuantifier(univ, vars, body) => TPTPQuantifier(univ, renameTPTPContext(vars, fromPrefix, toPrefix), renameTPTPFormula(body, fromPrefix, toPrefix))
+    case TPTPBinaryOp(op, left, right) =>
+      TPTPBinaryOp(op, renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
+    case TPTPFunType(domain, range) =>
+      TPTPFunType(renameTPTPFormula(domain, fromPrefix, toPrefix), renameTPTPFormula(range, fromPrefix, toPrefix))
+    case TPTPTypeAssignment(ident, tpe) =>
+      TPTPTypeAssignment(renameTPTPFormula(ident, fromPrefix, toPrefix), renameTPTPFormula(tpe, fromPrefix, toPrefix))
+    case TPTPApply(fun, arg) =>
+      TPTPApply(renameTPTPFormula(fun, fromPrefix, toPrefix), renameTPTPFormula(arg, fromPrefix, toPrefix))
+    case TPTPQuantifier(univ, vars, body) =>
+      TPTPQuantifier(univ, renameTPTPContext(vars, fromPrefix, toPrefix), renameTPTPFormula(body, fromPrefix, toPrefix))
     case TPTPTuple(elements) => TPTPTuple(elements.map(renameTPTPFormula(_, fromPrefix, toPrefix)))
     case TPTPProductType(types) => TPTPProductType(types.map(renameTPTPFormula(_, fromPrefix, toPrefix)))
-    case TPTPLambda(vars, body) => TPTPLambda(renameTPTPContext(vars, fromPrefix, toPrefix), renameTPTPFormula(body, fromPrefix, toPrefix))
-    case TPTPConjunction(left, right) => TPTPConjunction(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
-    case TPTPImplication(left, right) => TPTPImplication(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
-    case TPTPEquivalent(left, right) => TPTPEquivalent(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
-    case TPTPDisjunction(left, right) => TPTPDisjunction(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
-    case TPTPEquality(isEqual, left, right) => TPTPEquality(isEqual, renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
+    case TPTPLambda(vars, body) =>
+      TPTPLambda(renameTPTPContext(vars, fromPrefix, toPrefix), renameTPTPFormula(body, fromPrefix, toPrefix))
+    case TPTPConjunction(left, right) =>
+      TPTPConjunction(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
+    case TPTPImplication(left, right) =>
+      TPTPImplication(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
+    case TPTPEquivalent(left, right) =>
+      TPTPEquivalent(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
+    case TPTPDisjunction(left, right) =>
+      TPTPDisjunction(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
+    case TPTPEquality(isEqual, left, right) =>
+      TPTPEquality(isEqual, renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
     case TPTPNegation(body) => TPTPNegation(renameTPTPFormula(body, fromPrefix, toPrefix))
-    case TPTPChoice(isDefinite, vars, body) => TPTPChoice(isDefinite, renameTPTPContext(vars, fromPrefix, toPrefix), renameTPTPFormula(body, fromPrefix, toPrefix))
-    case TPTPXor(left, right) => TPTPXor(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
-    case TPTPIfThenElse(cond, thn, els) => TPTPIfThenElse(renameTPTPFormula(cond, fromPrefix, toPrefix), renameTPTPFormula(thn, fromPrefix, toPrefix), renameTPTPFormula(els, fromPrefix, toPrefix))
-    case TPTPTypeQuantifier(vars, body) => TPTPTypeQuantifier(renameTPTPContext(vars, fromPrefix, toPrefix), renameTPTPFormula(body, fromPrefix, toPrefix))
+    case TPTPChoice(isDefinite, vars, body) =>
+      TPTPChoice(isDefinite, renameTPTPContext(vars, fromPrefix, toPrefix), renameTPTPFormula(body, fromPrefix, toPrefix))
+    case TPTPXor(left, right) =>
+      TPTPXor(renameTPTPFormula(left, fromPrefix, toPrefix), renameTPTPFormula(right, fromPrefix, toPrefix))
+    case TPTPIfThenElse(cond, thn, els) =>
+      TPTPIfThenElse(renameTPTPFormula(cond, fromPrefix, toPrefix), renameTPTPFormula(thn, fromPrefix, toPrefix), renameTPTPFormula(els, fromPrefix, toPrefix))
+    case TPTPTypeQuantifier(vars, body) =>
+      TPTPTypeQuantifier(renameTPTPContext(vars, fromPrefix, toPrefix), renameTPTPFormula(body, fromPrefix, toPrefix))
     case other => other
   }
 
-  private def translateMatchingScopedGoalAxioms(ownerPath: String, domain: Theory, modules: Map[String, Module], theoryDecls: List[TPTPDecl], goalFormula: TPTPFormula): List[TPTPDecl] = {
+  private def translateMatchingScopedGoalAxioms(ownerPath: String,domain: Theory,modules: Map[String, Module],theoryDecls: List[TPTPDecl],goalFormula: TPTPFormula): List[TPTPDecl] = {
     val targetPrefix = s"owned_${safeNamePart(ownerPath)}_"
     val includedSources = includedModuleNames(domain, modules)
       .filter(source => safeNamePart(source) != safeNamePart(ownerPath))
@@ -431,7 +494,7 @@ private def unitDecls: List[TPTPDecl] = List(
     }
   }
 
-  private def includedModuleNames(theory: Theory, modules: Map[String, Module]): List[String] = {
+  private def includedModuleNames(theory: Theory,modules: Map[String, Module]): List[String] = {
     val result = scala.collection.mutable.ArrayBuffer.empty[String]
     val pending = scala.collection.mutable.ArrayBuffer[Theory](theory)
     val seenTheories = scala.collection.mutable.HashSet.empty[String]
@@ -475,7 +538,11 @@ private def unitDecls: List[TPTPDecl] = List(
     result.toList
   }
 
-  private def translateStructureRefinements(thy: Theory, modules: Map[String, Module], table: HashMap[String, TPTPFormula]): List[TPTPDecl] = {
+  private def translateStructureRefinements(
+    thy: Theory,
+    modules: Map[String, Module],
+    table: HashMap[String, TPTPFormula]
+  ): List[TPTPDecl] = {
     val roots = thy.decls.collect { case module: Module => module }
     roots.flatMap { module =>
       val structures = translateStructure(module.name, module.df, modules, table, Set.empty)
@@ -483,11 +550,15 @@ private def unitDecls: List[TPTPDecl] = List(
     }
   }
 
-  private def translateStructure(ownerPath: String, domain: Theory, modules: Map[String, Module], parentTable: HashMap[String, TPTPFormula], visited: Set[String]): List[TPTPDecl] = {
+  private def translateStructure(ownerPath: String,domain: Theory,modules: Map[String, Module],parentTable: HashMap[String, TPTPFormula],visited: Set[String],missingProofs: List[(String, Expression)] = Nil): List[TPTPDecl] = {
     val identity = structureIdentity(domain)
     if (visited(identity)) return Nil
+
     val members = theoryMembers(domain, modules)
+    val activeMissingProofs = if (missingProofs.nonEmpty) missingProofs else missingProofRequirements(domain, modules)
+    val missingProofNames = activeMissingProofs.map(_._1).toSet
     val localTable = HashMap(parentTable.toSeq: _*)
+
     members.collect { case (_, td: TypeDecl) if td.dfO.isDefined => td }.foreach { td =>
       val aliasedType = translateType(td.dfO.get, null, localTable, None)
       localTable(td.name) = aliasedType
@@ -516,7 +587,7 @@ private def unitDecls: List[TPTPDecl] = List(
 
     val ordinaryFields = members.collect {
       case (source, field: ExprDecl)
-          if !field.tp.isInstanceOf[ProofType] && structureDomain(field.tp, modules).isEmpty =>
+          if !field.tp.isInstanceOf[ProofType] && !missingProofNames(field.name) && structureDomain(field.tp, modules).isEmpty =>
         (source, field)
     }.foldLeft(List.empty[(String, ExprDecl)]) { (acc, next) =>
       acc.filterNot(_._2.name == next._2.name) :+ next
@@ -531,6 +602,7 @@ private def unitDecls: List[TPTPDecl] = List(
           .flatMap(expr => inferExprType(expr, null, localTable, None)))
         .getOrElse(TPTPInterpretedConstant("$i"))
       localTable(field.name) = fieldType
+      localTable(qualifiedName) = fieldType
       localTable(symbolMarker(field.name)) = TPTPConstant(qualifiedName)
       field.ntO.foreach { case Notation(_, symbol) => localTable(symbol) = TPTPConstant(qualifiedName) }
       (source, field, qualifiedName, fieldType)
@@ -549,27 +621,44 @@ private def unitDecls: List[TPTPDecl] = List(
     }
 
     val specializedAxioms = members.flatMap {
+      
+      case (_, field: ExprDecl)
+          if field.tp.isInstanceOf[ProofType] && field.dfO.isEmpty && missingProofNames(field.name) => Nil
+
       case (source, field: ExprDecl) if field.tp.isInstanceOf[ProofType] && field.dfO.isEmpty =>
         val formula = field.tp.asInstanceOf[ProofType].formula
+       
         val axiomId = qualifiedAxiomName(ownerPath, source, field.name)
+
+       
         val ownedDecls = declareOwnedReferences(formula, localTable, modules)
         ownedDecls :+ TPTPDecl(axiomId, "axiom", translateExpression(formula, null, localTable, None))
 
       case _ => Nil
     }
 
-    val nestedInstances = structureFields.flatMap { case (_, field, _) =>
+    val missingProofConjectures = activeMissingProofs.headOption.toList.flatMap { case (fieldName, formula) =>
+      val ownedDecls = declareOwnedReferences(formula, localTable, modules)
+      val candidateId = s"missing_${safeNamePart(ownerPath)}_${safeNamePart(fieldName)}"
+      ownedDecls :+ TPTPDecl(candidateId, "conjecture", translateExpression(formula, null, localTable, None))
+    }
+
+    val nestedInstances = structureFields.flatMap { case (_, field, childDomain) =>
       field.dfO.collect {
         case instance: Instance =>
-          translateInstanceFields(s"${ownerPath}_${field.name}", instance, null, localTable)
+          val missing = missingProofRequirements(childDomain, instance, modules)
+          translateInstanceFields(s"${ownerPath}_${field.name}", instance, null, localTable, missing.map(_._1).toSet, modules)
       }.getOrElse(Nil)
     }
 
     val nestedStructures = structureFields.flatMap { case (_, field, childDomain) =>
-      translateStructure(s"${ownerPath}_${field.name}", childDomain, modules, localTable, visited + identity)
+      val missing = field.dfO.collect {
+        case instance: Instance => missingProofRequirements(childDomain, instance, modules)
+      }.getOrElse(missingProofRequirements(childDomain, modules))
+      translateStructure(s"${ownerPath}_${field.name}", childDomain, modules, localTable, visited + identity, missing)
     }
 
-    structureObjects ++ fieldTypes ++ fieldDefinitions ++ specializedAxioms ++ nestedInstances ++ nestedStructures
+    structureObjects ++ fieldTypes ++ fieldDefinitions ++ specializedAxioms ++ missingProofConjectures ++ nestedInstances ++ nestedStructures
   }
 
 private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
@@ -600,7 +689,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
       case "==" | "!=" | "=" | "<" | "<=" | ">" | ">=" => 4
       case "+" | "-" => 6
       case "*" | "/" | "^" => 7
-      case _ => 5 
+      case _ => 5 // user-defined infix operators
     }
 
     def shouldReduce(top: BaseOperator, incoming: BaseOperator): Boolean = {
@@ -692,6 +781,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
 
     case Assert(test, _, expected) =>
       TPTPEquality(true, translateExpression(test, gc, table, None), translateExpression(expected, gc, table, None))
+
     case Application(outerBase @ BaseOperator(outerOp, _), List(
           Application(BaseOperator(andOp, _), List(
             innerApp @ Application(BaseOperator(innerOp, _), List(a, b)), c)), d))
@@ -736,7 +826,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
 
     case Application(tuple, List(IntValue(index)))
         if inferExprType(tuple, gc, table, None).exists(_.isInstanceOf[TPTPProductType]) =>
-      TPTPApply(TPTPInterpretedConstant(s"$$proj$index"), translateExpression(tuple, gc, table, None)) //Error
+      TPTPApply(TPTPInterpretedConstant(s"$$proj$index"), translateExpression(tuple, gc, table, None))
 
     case Application(fun, args) =>
       args.foldLeft(translateExpression(fun, gc, table, None)) { (acc, arg) => 
@@ -815,7 +905,6 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
       val ctx = TPTPContext(ctxDecls)
       TPTPLambda(ctx, translateExpression(body, gc, newTable, curTp))
   }
-
   private def containsInstance(expr: Expression): Boolean = expr match {
     case _: Instance => true
     case Application(fun, args) => containsInstance(fun) || args.exists(containsInstance)
@@ -862,7 +951,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
     case _ => false
   }
 
-  private def translateInstanceFields(ownerName: String, instance: Instance, gc: GlobalContext, table: HashMap[String, TPTPFormula]): List[TPTPDecl] = {
+  private def translateInstanceFields(ownerName: String,instance: Instance,gc: GlobalContext,table: HashMap[String, TPTPFormula],omittedFields: Set[String] = Set.empty,modules: Map[String, Module] = Map.empty): List[TPTPDecl] = {
     val localTable = HashMap(table.toSeq: _*)
     instance.theory.decls.collect { case td: TypeDecl if td.dfO.isDefined => td }.foreach { td =>
       val aliasedType = translateType(td.dfO.get, gc, localTable, None)
@@ -870,7 +959,9 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
       localTable(typeAliasMarker(td.name)) = aliasedType
     }
 
-    val fields = instance.theory.decls.collect { case ed: ExprDecl => ed }
+    val fields = instance.theory.decls.collect {
+      case ed: ExprDecl if !omittedFields(ed.name) => ed
+    }
     val fieldTypes = fields.map { field =>
       val qualifiedName = s"owned_${safeNamePart(ownerName)}_${safeNamePart(field.name)}"
       val explicitType = Option(field.tp).filter(tp => tp != null && tp != AnyType && !tp.isInstanceOf[UnknownType])
@@ -894,7 +985,13 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
         ownedDecls :+ TPTPDecl(s"${qualifiedName}_def", "axiom",
           TPTPEquality(true, TPTPConstant(qualifiedName), translateExpression(expr, gc, localTable, Some(fieldType))))
       }.getOrElse(Nil)
-      val nestedInstances = field.dfO.collect { case nested: Instance => translateInstanceFields(qualifiedName.stripPrefix("owned_"), nested, gc, localTable) }.getOrElse(Nil)
+      val nestedInstances = field.dfO.collect {
+        case nested: Instance =>
+          val omitted = structureDomain(field.tp, modules)
+            .map(domain => missingProofRequirements(domain, nested, modules).map(_._1).toSet)
+            .getOrElse(Set.empty[String])
+          translateInstanceFields(qualifiedName.stripPrefix("owned_"), nested, gc, localTable, omitted, modules)
+      }.getOrElse(Nil)
       valueDef ++ nestedInstances
     }
 
@@ -912,7 +1009,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
   private def ownedAccessInfo(owner: Expression, inner: Expression): Option[(String, String)] =
     ownedAccessInfo(owner, inner, HashMap[String, TPTPFormula]())
 
-  private def ownedAccessInfo(owner: Expression, inner: Expression, table: HashMap[String, TPTPFormula]): Option[(String, String)] = {
+  private def ownedAccessInfo(owner: Expression,inner: Expression,table: HashMap[String, TPTPFormula]): Option[(String, String)] = {
     for {
       ownerName <- expressionName(owner)
       fieldName <- expressionName(inner)
@@ -929,7 +1026,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
     }
   }
 
-  private def declaredFieldType(fieldName: String, table: HashMap[String, TPTPFormula], modules: Map[String, Module]): Option[TPTPFormula] = {
+  private def declaredFieldType(fieldName: String,table: HashMap[String, TPTPFormula],modules: Map[String, Module]): Option[TPTPFormula] = {
     val fromModules = modules.values.toList.flatMap { module =>
       module.decls.collect {
         case field: ExprDecl
@@ -942,7 +1039,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
     fromModules.orElse(table.get(fieldName))
   }
 
-  private def declareOwnedReferences(expr: Expression, table: HashMap[String, TPTPFormula], modules: Map[String, Module] = Map.empty): List[TPTPDecl] = {
+  private def declareOwnedReferences(expr: Expression,table: HashMap[String, TPTPFormula],modules: Map[String, Module] = Map.empty): List[TPTPDecl] = {
     def accesses(e: Expression): List[(String, String)] = e match {
       case OwnedExpr(owner, _, inner) =>
         ownedAccessInfo(owner, inner, table).toList ::: accesses(owner) ::: accesses(inner)
@@ -971,7 +1068,11 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
     }
   }
 
-  private def freeVariableNames(expr: Expression, bound: Set[String] = Set.empty, knownSymbols: Set[String] = Set.empty): Set[String] = expr match {
+  private def freeVariableNames(
+    expr: Expression,
+    bound: Set[String] = Set.empty,
+    knownSymbols: Set[String] = Set.empty
+  ): Set[String] = expr match {
     case VarRef(name) => if (bound(name)) Set.empty else Set(name)
     case ClosedRef(name) if name.nonEmpty && name.head.isLower && !bound(name) && !knownSymbols(name) => Set(name)
     case Application(fun, args) => freeVariableNames(fun, bound, knownSymbols) ++ args.flatMap(freeVariableNames(_, bound, knownSymbols))
@@ -1031,27 +1132,89 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
     inferred.toMap
   }
 
-  def translateDecl(decl: Declaration, gc: GlobalContext, table: HashMap[String, TPTPFormula]): List[TPTPDecl] = decl match {
+  private def topLevelLambda(expr: Expression): Option[Lambda] = expr match {
+    case lambda: Lambda => Some(lambda)
+    case Application(fun, args) if args.isEmpty => topLevelLambda(fun)
+    case _ => None
+  }
+
+  private def translateLambdaDefinitionPointwise(functionName: String,lambda: Lambda,gc: GlobalContext,table: HashMap[String, TPTPFormula],expectedTy: Option[TPTPFormula]): Option[TPTPFormula] = {
+
+  def collectParameters(expr: Expression): (List[(String, Type)], Expression) = expr match {
+    case Lambda(ins, body, _) =>
+      val (nestedParameters, result) = collectParameters(body)
+      (ins.variables.reverse.map(v => (v.name, v.tp)) ::: nestedParameters, result)
+    case other => (Nil, other)
+  }
+
+    val (parameters, body) = collectParameters(lambda)
+    val names = parameters.map(_._1)
+
+    if (parameters.isEmpty || names.distinct.size != names.size ||
+      parameters.exists { case (_, tp) => isTypeKind(tp) }) {
+    None
+    } else {
+      var remainingType = expectedTy
+      val bodyTable = HashMap(table.toSeq: _*)
+
+      val binders = parameters.map { case (name, sourceType) =>
+        val parameterType = Option(sourceType) match {
+          case Some(tp) if tp != null && !tp.isInstanceOf[UnknownType] =>
+            translateType(tp, gc, table, Some(body))
+          case _ =>
+            remainingType match {
+              case Some(TPTPFunType(domain, _)) => domain
+              case _ => TPTPInterpretedConstant("$int")
+          }
+      }
+
+      remainingType = remainingType match {
+        case Some(TPTPFunType(_, range)) => Some(range)
+        case _ => None
+      }
+
+      bodyTable(name) = parameterType
+      bodyTable(variableMarker(name)) = TPTPVariable(name)
+      (name.capitalize, parameterType)
+    }
+
+    val appliedFunction = parameters.foldLeft[TPTPFormula](TPTPConstant(functionName)) {
+      case (application, (name, _)) =>
+        TPTPApply(application, TPTPVariable(name))
+    }
+
+    val translatedBody = translateExpression(body, gc, bodyTable, remainingType)
+
+    Some(TPTPQuantifier(
+      true,
+      TPTPContext(binders),
+      TPTPEquality(true, appliedFunction, translatedBody)
+    ))
+    }
+  }
+
+  def translateDecl(
+    decl: Declaration,
+    gc: GlobalContext,
+    table: HashMap[String, TPTPFormula],
+    modules: Map[String, Module] = Map.empty
+  ): List[TPTPDecl] = decl match {
     case module: Module =>
       table(module.name) = TPTPInterpretedConstant("$i")
-      module.decls.flatMap(d => translateDecl(d, gc, table))
+      module.decls.flatMap(d => translateDecl(d, gc, table, modules))
 
     case theory: Theory =>
-      theory.decls.flatMap(d => translateDecl(d, gc, table))
+      theory.decls.flatMap(d => translateDecl(d, gc, table, modules)) //probably pointless. Unreachable case
 
 
     case _: Include =>
       Nil
-
+    
     case ed: ExprDecl if ed.tp.isInstanceOf[ProofType] && ed.dfO.exists(_.isInstanceOf[UndefinedValue]) =>
       val formula = ed.tp.asInstanceOf[ProofType].formula
       val ownedDecls = declareOwnedReferences(formula, table)
-      ownedDecls :+ TPTPDecl(
-        ed.name,
-        "conjecture",
-        translateExpression(formula, gc, table, None)
-    )
-    
+      ownedDecls :+ TPTPDecl(ed.name, "conjecture", translateExpression(formula, gc, table, None))
+
     case ed: ExprDecl if ed.tp.isInstanceOf[ProofType] && ed.dfO.isEmpty =>
       table(ed.name) = TPTPInterpretedConstant("$o")
       val formula = ed.tp.asInstanceOf[ProofType].formula
@@ -1070,7 +1233,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
 
       val resolvedType: TPTPFormula = expectedTy match {
         case Some(tp) if tp != null && (!containsI(tp) || isStructureValueType(ed.tp, table)) => tp
-        case _ => inferredTp.getOrElse(TPTPInterpretedConstant("$int"))
+        case _ => inferredTp.getOrElse(TPTPInterpretedConstant("$int")) //Base case int as a crutch for f4 test.
       }
 
       table(ed.name) = resolvedType
@@ -1096,9 +1259,24 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
 
       val typeDecl = TPTPDecl(s"${ed.name}_type", "type", translatedFormula)
       val axiomDecl = ed.dfO.filterNot(containsInstance).filterNot(containsUndefined).map { expr =>
-        TPTPDecl(s"${ed.name}_def", "axiom", TPTPEquality(true, TPTPConstant(ed.name), translateExpression(expr, gc, table, expectedTy)))
+        val definitionFormula = topLevelLambda(expr)
+        .flatMap(lambda =>
+          translateLambdaDefinitionPointwise(ed.name, lambda, gc, table, expectedTy)
+        )
+        .getOrElse(
+        TPTPEquality(true, TPTPConstant(ed.name),
+        translateExpression(expr, gc, table, expectedTy))
+        )
+
+        TPTPDecl(s"${ed.name}_def", "axiom", definitionFormula)
       }
-      val instanceFields = ed.dfO.collect { case instance: Instance => translateInstanceFields(ed.name, instance, gc, table) }.getOrElse(Nil)
+      val instanceFields = ed.dfO.collect {
+        case instance: Instance =>
+          val missing = structureDomain(ed.tp, modules)
+            .map(domain => missingProofRequirements(domain, instance, modules))
+            .getOrElse(Nil)
+          translateInstanceFields(ed.name, instance, gc, table, missing.map(_._1).toSet, modules)
+      }.getOrElse(Nil)
 
       List(typeDecl) ++ ownedDecls ++ instanceFields ++ axiomDecl.toList
   
@@ -1128,7 +1306,7 @@ private def variableMarker(name: String): String = s"__tptp_bound_var__:$name"
       }
   }
 
-private def inferExprType(expr: Expression, gc: GlobalContext, table: HashMap[String, TPTPFormula], expectedTp: Option[TPTPFormula] = None): Option[TPTPFormula] = expr match {
+  private def inferExprType(expr: Expression, gc: GlobalContext, table: HashMap[String, TPTPFormula], expectedTp: Option[TPTPFormula] = None): Option[TPTPFormula] = expr match {
     case IntValue(_) => Some(TPTPInterpretedConstant("$int"))
     case NumberValue(_, _, _) => Some(TPTPInterpretedConstant("$int"))
     case BoolValue(_) => Some(TPTPInterpretedConstant("$o"))
@@ -1177,7 +1355,7 @@ private def inferExprType(expr: Expression, gc: GlobalContext, table: HashMap[St
               case Some(TPTPFunType(dom, _)) => dom
               case _ =>
                 if (containsArithmetic(body)) TPTPInterpretedConstant("$int")
-                else TPTPInterpretedConstant("$i")
+                else TPTPInterpretedConstant("$i") 
             }
         }
         curTp = curTp match {
@@ -1248,12 +1426,12 @@ private def inferExprType(expr: Expression, gc: GlobalContext, table: HashMap[St
     case _: UnknownType =>
       bodyContext match {
         case Some(body) if containsArithmetic(body) => TPTPInterpretedConstant("$int")
-        case _ => TPTPInterpretedConstant("$int")
+        case _ => TPTPInterpretedConstant("$int") //if this is $i f4 breaks
       }
     case _ =>
       bodyContext match {
         case Some(body) if containsArithmetic(body) => TPTPInterpretedConstant("$int")
-        case _ => TPTPInterpretedConstant("$int")
+        case _ => TPTPInterpretedConstant("$int") //if this is $i f4 breaks
       }
   }
 }
