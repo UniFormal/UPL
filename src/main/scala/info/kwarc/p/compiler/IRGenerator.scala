@@ -320,7 +320,7 @@ private class IRGenerator {
               return rat
             }
 
-            def emitOp(l: IrValue, r: IrValue): Unit = {
+            def emitFloatOp(l: IrValue, r: IrValue): Unit = {
               val irOp = inf match {
                 case Plus => FADD
                 case Minus => FSUB
@@ -330,38 +330,79 @@ private class IRGenerator {
               ctx.emit(IrBinOp(op_result, irOp, l, r))
             }
 
+            def emitRatOp(l: IrValue, r: IrValue): Unit = {
+              op_result = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_result"))
+              val ptrLeft = IrVar(IrPtrType(null), l.asInstanceOf[IrRational].v.name)
+              val ptrRight = IrVar(IrPtrType(null), r.asInstanceOf[IrRational].v.name)
+              inf match {
+                case Plus =>
+                  ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.add()._2), List(ptrLeft, ptrRight)))
+                case Minus =>
+                  val op_temp = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_tmp"))
+                  ctx.emit(IrCall(Some(op_temp), IrFunctionRef(rationalNumbers.negate()._2), List(ptrRight)))
+                  ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.add()._2), List(ptrLeft,op_temp)))
+                case Times =>
+                  ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.mul()._2), List(ptrLeft,ptrRight)))
+                case Divide =>
+                  val op_temp = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_tmp"))
+                  ctx.emit(IrCall(Some(op_temp), IrFunctionRef(rationalNumbers.invert()._2), List(ptrLeft,ptrRight)))
+                  ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.mul()._2), List(ptrLeft,op_temp)))
+              }
+            }
+
+
+
             (ins.variables(0).tp, ins.variables(1).tp) match {
               case (NumberType.Rat, NumberType.Rat) =>
-                op_result = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_result"))
-                val ptrLeft = IrVar(IrPtrType(null), left.asInstanceOf[IrRational].v.name)
-                val ptrRight = IrVar(IrPtrType(null), right.asInstanceOf[IrRational].v.name)
-                inf match {
-                  case Plus => ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.add()._2), List(ptrLeft, ptrRight)))
-                  case Minus =>
-                    val op_temp = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_tmp"))
-                    ctx.emit(IrCall(Some(op_temp), IrFunctionRef(rationalNumbers.negate()._2), List(ptrRight)))
-                    ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.add()._2), List(ptrLeft,op_temp)))
-                  case Times => ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.mul()._2), List(ptrLeft,ptrRight)))
-                  case Divide =>
-                    val op_temp = IrVar(IrStructTyped("", List(IrIntType.I64, IrIntType.I64)), fresh("op_tmp"))
-                    ctx.emit(IrCall(Some(op_temp), IrFunctionRef(rationalNumbers.invert()._2), List(ptrLeft,ptrRight)))
-                    ctx.emit(IrCall(Some(op_result), IrFunctionRef(rationalNumbers.mul()._2), List(ptrLeft,op_temp)))
-                }
-              case (NumberType.Rat, _) =>
-              case (_, NumberType.Rat) =>
+               emitRatOp(left, right)
+
+              case (NumberType.Rat, NumberType.Int) =>
+                val denoNew = IrVar(IrPtrType(IrIntType.I64), fresh("deno"))
+                val struct = IrVar(rationalNumbers.decl, fresh("conv"))
+                val numPtr = IrVar(IrPtrType(IrIntType.I64), fresh("numPtr"))
+                val denoPtr = IrVar(IrPtrType(IrIntType.I64), fresh("deno"))
+
+                ctx.emit(IrAlloca(struct))
+                ctx.emit(IrAlloca(IrVar(IrIntType.I64, denoNew.name)))
+                val numNew = left
+                ctx.emit(IrGetElement(numPtr, IrIntType.I8, IrVar(IrPtrType(null), struct.name), List(0)))
+                ctx.emit(IrStore(numNew, numPtr))
+
+                ctx.emit(IrStore(IrConst(1L), denoNew))
+                ctx.emit(IrGetElement(denoPtr, IrIntType.I8, IrVar(IrPtrType(null), struct.name), List(8)))
+                ctx.emit(IrStore(denoNew, denoPtr))
+
+                emitRatOp(IrRational(null, struct), right)
+              case (NumberType.Int, NumberType.Rat) =>
+                val denoNew = IrVar(IrPtrType(IrIntType.I64), fresh("deno"))
+                val struct = IrVar(rationalNumbers.decl, fresh("conv"))
+                val numPtr = IrVar(IrPtrType(IrIntType.I64), fresh("numPtr"))
+                val denoPtr = IrVar(IrPtrType(IrIntType.I64), fresh("deno"))
+
+                ctx.emit(IrAlloca(struct))
+                ctx.emit(IrAlloca(IrVar(IrIntType.I64, denoNew.name)))
+                val numNew = right
+                ctx.emit(IrGetElement(numPtr, IrIntType.I8, IrVar(IrPtrType(null), struct.name), List(0)))
+                ctx.emit(IrStore(numNew, numPtr))
+
+                ctx.emit(IrStore(IrConst(1L), denoNew))
+                ctx.emit(IrGetElement(denoPtr, IrIntType.I8, IrVar(IrPtrType(null), struct.name), List(8)))
+                ctx.emit(IrStore(denoNew, denoPtr))
+                emitRatOp(left, IrRational(null, struct))
+
               case (NumberType.Float, NumberType.Float) =>
                 op_result = IrVar(IrFloat64(), fresh("op_result"))
-               emitOp(left, right)
-              case (NumberType.Float, _) =>
-                val conv = IrVar(IrFloat64(), fresh("conv"))
-                ctx.emit(IrConvert(right, conv))
-                op_result = IrVar(IrFloat64(), fresh("op_result"))
-                emitOp(left, conv)
-              case (_, NumberType.Float) =>
+                emitFloatOp(left, right)
+              case (NumberType.Float, NumberType.Int) =>
                 val conv = IrVar(IrFloat64(), fresh("conv"))
                 ctx.emit(IrConvert(left, conv))
                 op_result = IrVar(IrFloat64(), fresh("op_result"))
-                emitOp(conv, right)
+                emitFloatOp(conv, right)
+              case (NumberType.Int, NumberType.Float) =>
+                val conv = IrVar(IrFloat64(), fresh("conv"))
+                ctx.emit(IrConvert(right, conv))
+                op_result = IrVar(IrFloat64(), fresh("op_result"))
+                emitFloatOp(left, conv)
               case (StringType, StringType) =>
                 val builtin = loadBuiltin("str_append")
                 op_result = IrVar(IrPtrType(null), "res")

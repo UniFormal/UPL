@@ -192,6 +192,7 @@ object IrIntType {
   val I64 = IrIntType(64)
   val I32 = IrIntType(32)
   val I16 = IrIntType(16)
+  val I8 = IrIntType(8)
   val I1 = IrIntType(1)
 }
 case class IrFloat64() extends IrType {
